@@ -16,7 +16,6 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.content.res.Configuration;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -111,14 +110,36 @@ public class MainActivity extends Activity {
         webView.addJavascriptInterface(new Bridge(), "Native");
         webView.setWebChromeClient(new ChromeClient());
         webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            private boolean handleUrl(Uri uri) {
+                if (uri == null) return false;
+                String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase(java.util.Locale.US) : "";
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase(java.util.Locale.US) : "";
+
+                boolean isWhatsAppScheme = "whatsapp".equals(scheme) || "intent".equals(scheme);
+                boolean isWhatsAppHost = ("http".equals(scheme) || "https".equals(scheme))
+                        && (host.equals("wa.me") || host.equals("api.whatsapp.com")
+                        || host.equals("chat.whatsapp.com") || host.endsWith(".whatsapp.com"));
+
+                if (isWhatsAppScheme || isWhatsAppHost) {
+                    try {
+                        openExternal(uri);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "No se pudo abrir WhatsApp", Toast.LENGTH_SHORT).show();
+                    }
+                    return true;
+                }
                 return false;
             }
 
             @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleUrl(url != null ? Uri.parse(url) : null);
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return false;
+                if (request == null) return false;
+                return handleUrl(request.getUrl());
             }
 
             @Override
@@ -161,12 +182,6 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- helpers
 
-    /**
-     * Status/navigation bar tint that follows the system light/dark theme.
-     * The theme already sets the colours; this re-applies them at runtime and
-     * handles API 23-25, where navigation bar icons are always white and a light
-     * navigation bar would make them invisible.
-     */
     private void applySystemBars() {
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
@@ -201,7 +216,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** {"error": "..."} so the web layer can show why a bridge call failed. */
     private static String errorJson(Exception e) {
         try {
             JSONObject o = new JSONObject();
@@ -221,12 +235,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    /**
-     * Real Toast, but with our own icon and text. Some vendor ROMs substitute the
-     * default Android robot for the app icon in system toasts, which made the
-     * bridge look unbranded. A custom view is only honoured while the app is in
-     * the foreground (Android 11+), which is exactly when this bridge fires.
-     */
     private void showToast(String message) {
         try {
             Toast t = new Toast(this);
@@ -250,14 +258,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    /**
-     * Opens a link, preferring a real app handler (WhatsApp, Telegram, Maps,
-     * YouTube ...) over a browser. Android resolves every https link to a
-     * browser, so a plain ACTION_VIEW would send https://wa.me/... to Chrome.
-     * Here we skip packages that are registered for generic web links.
-     */
     private void openExternal(Uri uri) {
-        // intent://some.deep/link#Intent;scheme=xyz;package=com.foo;end
         if ("intent".equals(uri.getScheme())) {
             try {
                 Intent parsed = Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME);
@@ -265,15 +266,12 @@ public class MainActivity extends Activity {
                 startActivity(parsed);
                 return;
             } catch (Exception ignored) {
-                // fall through to normal handling
             }
         }
 
         Intent direct = new Intent(Intent.ACTION_VIEW, uri);
         direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
 
-        // Some installs don't publish verified App Links, so nudge the known app
-        // directly before falling back to generic resolution.
         String[] prefer = preferredPackages(uri.getHost());
         if (prefer != null) {
             for (String pkg : prefer) {
@@ -286,7 +284,6 @@ public class MainActivity extends Activity {
                         return;
                     }
                 } catch (Exception ignored) {
-                    // try the next package
                 }
             }
         }
@@ -305,14 +302,12 @@ public class MainActivity extends Activity {
                     startActivity(appIntent);
                     return;
                 } catch (Exception ignored) {
-                    // try the next candidate
                 }
             }
         }
         startActivity(direct);
     }
 
-    /** Apps that should get a link even if their App Links aren't verified. */
     private static String[] preferredPackages(String host) {
         if (host == null) return null;
         String h = host.toLowerCase(java.util.Locale.US);
@@ -326,7 +321,6 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    /** Packages that claim to open a plain web link, i.e. browsers and web wrappers. */
     private List<String> browserPackages() {
         List<String> out = new ArrayList<String>();
         Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"));
@@ -680,7 +674,6 @@ public class MainActivity extends Activity {
                 o.put("metered", cm != null && cm.isActiveNetworkMetered());
                 return o.toString();
             } catch (Exception e) {
-                // Missing ACCESS_NETWORK_STATE ends up here as a SecurityException.
                 return errorJson(e);
             }
         }
@@ -736,7 +729,6 @@ public class MainActivity extends Activity {
                     cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
                     cv.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
                     cv.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                    // Avoid referencing the API 29 MediaStore.Downloads class on older devices.
                     Uri collection = Uri.parse("content://media/external/downloads");
                     Uri uri = getContentResolver().insert(collection, cv);
                     if (uri == null) return "failed: could not create file";
@@ -759,9 +751,6 @@ public class MainActivity extends Activity {
             }
         }
 
-        /**
-         * Async round-trip demo: native work off the UI thread, then a JS callback.
-         */
         @JavascriptInterface
         public void ping(final String payload, final String callbackId) {
             new Thread(new Runnable() {
